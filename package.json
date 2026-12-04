@@ -1,0 +1,1 @@
+{"name":"bibliotheque-siia-fpk","private":true,"type":"module","dependencies":{"@vercel/blob":"2.9.0"},"devDependencies":{"esbuild":"0.27.4"},"scripts":{"build:client":"esbuild src/blob-client.js --bundle --minify --format=esm --platform=browser --outfile=public/blob-client.js"}}
