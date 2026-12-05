@@ -1,97 +1,556 @@
-const el=id=>document.getElementById(id),make=(tag,text)=>Object.assign(document.createElement(tag),{textContent:text});
-const modules=['Administration des bases de données','Apprentissage automatique avancé','Intelligence artificielle par réseaux profonds','Initiatives citoyennes et durabilité universitaire','Statistique et analyse de données','Python for DataScience','Anglais'];
-let docs=[],active='';
-const fold=s=>s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'');
-const palette=[['#dfebd0','#588651'],['#f1dfcd','#b47148'],['#e1def1','#8172a7'],['#d7e9ec','#568d99']];
-function paint(canvas,hero=false,index=0){
- const w=canvas.clientWidth,h=canvas.clientHeight;if(!w||!h)return;
- const d=Math.min(devicePixelRatio,2);canvas.width=w*d;canvas.height=h*d;
- const c=canvas.getContext('2d');c.scale(d,d);
- const [bg,ink]=palette[index%4];c.fillStyle=hero?'#123c34':bg;c.fillRect(0,0,w,h);c.strokeStyle=hero?'#b8de8b':ink;c.lineWidth=hero?.85:1;
- const line=points=>{c.beginPath();points.forEach(([x,y],i)=>i?c.lineTo(x,y):c.moveTo(x,y));c.stroke()};
- const project=(u,v)=>{const z=hero?Math.sin(u*3+v*1.8)*.45+Math.cos(v*3.2-u)*.27:index%4===0?Math.sin(3*u+2*v)*.45:index%4===1?Math.max(-.5,.72-1.2*Math.max(Math.abs(u),Math.abs(v))):index%4===2?Math.sin(3*(u*u+v*v))*.3:(u*u-v*v)*.45;
- return [w*(.5+.32*u+.17*v),h*(.53+.12*u-.17*v-.43*z)]};
- for(let j=0;j<=32;j++){const a=j/16-1;line(Array.from({length:65},(_,k)=>project(a,k/32-1)));if(j%2===0)line(Array.from({length:65},(_,k)=>project(k/32-1,a)))}
-}
-function render(){
- const q=fold(el('query').value.trim()),available=[...new Set([...modules,...docs.map(x=>x.module)])];
- el('cards').replaceChildren();let hits=0;
- available.forEach((m,i)=>{const rows=docs.filter(x=>x.module===m);
- if(q&&!fold(m).includes(q)&&!rows.some(x=>fold(x.title).includes(q)))return;
- hits++;const btn=make('button',''),art=make('div',''),cv=make('canvas','');btn.className='card';btn.setAttribute('aria-pressed',String(m===active));art.className='art';art.append(cv);btn.append(art,make('strong',m),make('small',rows.length+' support'+(rows.length>1?'s':'')));el('cards').append(btn);paint(cv,false,i);btn.onclick=()=>{active=m;render();el('supports').scrollIntoView()}});
- if(!hits)el('cards').append(make('p','Aucun module correspondant.'));
- el('heading').textContent=active||'Tous les supports';el('reset').hidden=!active;el('list').replaceChildren();
- const filtered=docs.filter(x=>(!active||active===x.module)&&fold(x.title+' '+x.module).includes(q));
- for(const x of filtered){const row=make('div',''),icon=make('span','PDF'),desc=make('div',''),link=make('a','Ouvrir le PDF');row.className='row';icon.className='fileicon';desc.append(make('strong',x.title),make('small',x.module+' · '+x.kind));Object.assign(link,{href:x.url,target:'_blank',rel:'noopener noreferrer'});link.setAttribute('aria-label','Ouvrir '+x.title);row.append(icon,desc,link);el('list').append(row)}
- if(!filtered.length)el('list').append(make('p',q?'Aucun support pour cette recherche.':'Aucun PDF déposé pour le moment.'));
-}
-el('reset').onclick=()=>{active='';render()};el('query').oninput=()=>{active='';render()};el('admin').onclick=()=>{el('mod').value=active||modules[0];el('dialog').showModal()};el('close').onclick=()=>el('dialog').close();
-render();paint(el('wave'),true);window.addEventListener('resize',()=>{render();paint(el('wave'),true)});
+import {
+  el,
+  make,
+  button,
+  link,
+  bytes,
+  sum,
+  day,
+  field,
+  api,
+  sheet,
+  ask,
+} from "./ui.js";
+import { modules, fold } from "./config.js";
+import { paint } from "./art.js";
+import { setupUpload, transfer } from "./uploads.js";
+import { preview } from "./viewer.js";
 
-for(const name of modules)el('mod').append(make('option',name));
-let pending=[];
-el('file').onchange=()=>{
-  pending=Array.from(el('file').files,file=>({file,id:crypto.randomUUID(),done:false,title:file.name.replace(/\.pdf$/i,'').slice(0,100)}));
-  el('queue').replaceChildren();el('msg').textContent='';
-  for(const item of pending){
-    const label=make('label','Titre · '+item.file.name),input=document.createElement('input');
-    input.value=item.title;input.required=true;input.maxLength=100;
-    input.oninput=()=>{item.title=input.value.trim()};label.append(input);el('queue').append(label);
+let docs = [],
+  active = "",
+  selected = new Set(),
+  events = [];
+const sorters = {
+  recent: (a, b) => b.created.localeCompare(a.created),
+  old: (a, b) => a.created.localeCompare(b.created),
+  az: (a, b) => a.title.localeCompare(b.title, "fr"),
+  za: (a, b) => b.title.localeCompare(a.title, "fr"),
+  big: (a, b) => b.size - a.size,
+  small: (a, b) => a.size - b.size,
+};
+const summary = (rows) => rows.length + " PDF · " + bytes(sum(rows));
+function visibleRows() {
+  const terms = fold(el("query").value.trim()).split(/\s+/);
+  return docs
+    .filter((x) => {
+      const words = fold(
+        [
+          x.module,
+          x.title,
+          x.filename,
+          x.module === modules[0] ? "Oracle" : "",
+        ].join(" "),
+      );
+      return (
+        (!active || x.module === active) &&
+        terms.every((q) => words.includes(q))
+      );
+    })
+    .sort(sorters[el("sort").value]);
+}
+function chooseModule(module) {
+  active = module;
+  selected.clear();
+  el("query").value = "";
+  render();
+  el("supports").scrollIntoView();
+}
+function renderCards() {
+  el("cards").replaceChildren();
+  el("stats").textContent = modules.length + " modules · " + summary(docs);
+  for (const [i, m] of modules.entries()) {
+    const rows = docs.filter((x) => x.module === m),
+      card = button("", () => chooseModule(m)),
+      art = make("div"),
+      canvas = make("canvas");
+    art.className = "art";
+    art.append(canvas);
+    card.className = "card";
+    card.setAttribute("aria-pressed", String(active === m));
+    card.append(art, make("strong", m), make("small", summary(rows)));
+    const group = make("div");
+    group.className = "module-card";
+    const download = button("Télécharger le module (.zip)", () =>
+      zipRows(
+        docs.filter((x) => x.module === m),
+        m,
+      ),
+    );
+    download.disabled = !rows.length;
+    download.className = "module-download";
+    group.append(card, download);
+    el("cards").append(group);
+    paint(canvas, false, i);
+  }
+}
+function selection() {
+  const rows = visibleRows(),
+    ids = new Set(rows.map((x) => x.id));
+  selected = new Set([...selected].filter((x) => ids.has(x)));
+  const picked = rows.filter((x) => selected.has(x.id));
+  el("selection").hidden = !picked.length;
+  el("selcount").textContent = summary(picked);
+  el("all").textContent =
+    rows.length && rows.every((x) => selected.has(x.id))
+      ? "Tout désélectionner"
+      : "Tout sélectionner";
+  el("all").disabled = !rows.length;
+}
+function renderList() {
+  const rows = visibleRows();
+  el("heading").textContent = active || "Tous les supports";
+  el("reset").hidden = !active;
+  el("modulezip").hidden = !active;
+  el("modulezip").disabled = !docs.some((x) => x.module === active);
+  el("matches").textContent = summary(rows);
+  el("list").replaceChildren();
+  selection();
+  for (const row of rows) {
+    const node = make("article"),
+      box = make("input", "", {
+        type: "checkbox",
+        checked: selected.has(row.id),
+      }),
+      icon = make("span", "PDF"),
+      text = make("div"),
+      actions = make("div");
+    node.className = "row";
+    box.setAttribute("aria-label", "Sélectionner " + row.title);
+    box.onchange = () => {
+      box.checked ? selected.add(row.id) : selected.delete(row.id);
+      selection();
+    };
+    icon.className = "fileicon";
+    text.append(
+      make("strong", row.title),
+      make(
+        "small",
+        [active ? "" : row.module, bytes(row.size), day(row.created)]
+          .filter(Boolean)
+          .join(" · "),
+      ),
+    );
+    actions.className = "tools";
+    const more = button("•••", () => options(row));
+    more.setAttribute("aria-label", "Options pour " + row.title);
+    actions.append(
+      button("Voir le PDF", () => preview(row)),
+      link("Télécharger", row.downloadUrl),
+      more,
+    );
+    node.append(box, icon, text, actions);
+    el("list").append(node);
+  }
+  if (!rows.length)
+    el("list").append(
+      make(
+        "p",
+        el("query").value
+          ? "Aucun résultat trouvé."
+          : "Aucun document disponible dans ce module.",
+      ),
+    );
+}
+function render() {
+  renderCards();
+  renderList();
+}
+async function refresh() {
+  docs = await api("supports");
+  render();
+}
+function upsert(row) {
+  docs = [row, ...docs.filter((x) => x.id !== row.id)];
+  render();
+}
+const openUpload = setupUpload(() => docs, upsert);
+el("admin").onclick = () => openUpload(active);
+el("reset").onclick = () => chooseModule("");
+el("query").oninput = () => {
+  selected.clear();
+  renderList();
+};
+el("sort").onchange = renderList;
+el("all").onclick = () => {
+  const rows = visibleRows();
+  selected = rows.every((x) => selected.has(x.id))
+    ? new Set()
+    : new Set(rows.map((x) => x.id));
+  renderList();
+};
+function share(row) {
+  const url = new URL(location.pathname, location.origin);
+  url.searchParams.set("document", row.id);
+  url.hash = "supports";
+  const task = navigator.share
+    ? navigator.share({ title: row.title, url: url.href })
+    : navigator.clipboard.writeText(url.href);
+  task
+    .then(() => {
+      el("sheet").close();
+      el("info").textContent = navigator.share
+        ? "Partage terminé."
+        : "Lien copié.";
+    })
+    .catch((err) => {
+      if (err.name !== "AbortError")
+        sheet("Lien du document", [
+          make("input", "", { readOnly: true, value: url.href }),
+        ]);
+    });
+}
+function deletion(rows) {
+  ask(
+    rows.length === 1 ? "Supprimer ce document ?" : "Supprimer la sélection ?",
+    [
+      make(
+        "p",
+        summary(rows) + " · Les documents seront déplacés dans la corbeille.",
+      ),
+      make("p", rows.map((x) => x.title + " (" + x.module + ")").join(" · ")),
+    ],
+    async (key) => {
+      await api(
+        "supports",
+        {
+          action: "delete",
+          targets: rows.map(({ id, version }) => ({ id, version })),
+        },
+        key,
+      );
+      const ids = new Set(rows.map((x) => x.id));
+      docs = docs.filter((x) => !ids.has(x.id));
+      render();
+      el("info").textContent = "Documents déplacés dans la corbeille.";
+    },
+    "Supprimer",
+  );
+}
+function options(row) {
+  const run = (fn) => () => {
+    el("sheet").close();
+    fn();
+  };
+  const mutate = (action, body, key) =>
+    api("supports", { action, id: row.id, version: row.version, ...body }, key);
+  sheet(row.title, [
+    button("Partager / Copier le lien", () => share(row)),
+    button(
+      "Renommer",
+      run(() => {
+        const name = make("input", "", {
+          value: row.title,
+          required: true,
+          maxLength: 100,
+        });
+        ask(
+          "Renommer le document",
+          [make("p", row.title), field("Nouveau titre", name)],
+          async (key) => {
+            await mutate("rename", { title: name.value }, key);
+            upsert({
+              ...row,
+              title: name.value.trim(),
+              version: row.version + 1,
+            });
+          },
+          "Enregistrer",
+        );
+      }),
+    ),
+    button(
+      "Déplacer",
+      run(() => {
+        const selector = make("select");
+        for (const m of modules.filter((m) => m !== row.module))
+          selector.append(make("option", m));
+        ask(
+          "Déplacer le document",
+          [
+            make("p", row.title + " · " + row.module),
+            field("Module de destination", selector),
+          ],
+          async (key) => {
+            await mutate("move", { module: selector.value }, key);
+            upsert({
+              ...row,
+              module: selector.value,
+              version: row.version + 1,
+            });
+          },
+          "Déplacer",
+        );
+      }),
+    ),
+    button(
+      "Remplacer le fichier",
+      run(() => {
+        const input = make("input", "", {
+          type: "file",
+          accept: ".pdf,application/pdf",
+          required: true,
+        });
+        ask(
+          "Remplacer le fichier",
+          [make("p", row.title), field("Nouveau PDF", input)],
+          async (key) => {
+            const f = input.files[0],
+              uploadId = await transfer(
+                f,
+                row,
+                key,
+                (p) => (el("action-status").textContent = Math.round(p) + " %"),
+              );
+            upsert(
+              await mutate("replace", { uploadId, filename: f.name }, key),
+            );
+          },
+          "Remplacer",
+        );
+      }),
+    ),
+    button(
+      "Supprimer",
+      run(() => deletion([row])),
+    ),
+  ]);
+}
+el("seldelete").onclick = () =>
+  deletion(docs.filter((x) => selected.has(x.id)));
+el("trash").onclick = () =>
+  ask(
+    "Consulter la corbeille",
+    [
+      make(
+        "p",
+        "Les PDF retirés peuvent être restaurés avant leur suppression définitive.",
+      ),
+    ],
+    async (key) => {
+      const rows = await api("supports", { action: "trash" }, key),
+        nodes = [];
+      for (const x of rows) {
+        nodes.push(
+          make("strong", x.title),
+          make("small", x.module + " · " + day(x.deleted)),
+        );
+        for (const [action, label] of [
+          ["restore", "Restaurer"],
+          ["purge", "Supprimer définitivement"],
+        ]) {
+          if (
+            action === "restore" &&
+            (x.purging || Date.now() - Date.parse(x.deleted) > 30 * 86400000)
+          )
+            continue;
+          nodes.push(
+            button(label, () => {
+              el("sheet").close();
+              ask(
+                label,
+                [
+                  make("p", x.title + " · " + bytes(x.size)),
+                  make(
+                    "p",
+                    action === "purge"
+                      ? "Le fichier et ses versions seront supprimés du stockage. Cette action est irréversible."
+                      : "Le document redeviendra visible dans son module.",
+                  ),
+                ],
+                async (k) => {
+                  await api(
+                    "supports",
+                    { action, id: x.id, version: x.version },
+                    k,
+                  );
+                  await refresh();
+                  el("info").textContent = "Opération effectuée.";
+                },
+                label,
+              );
+            }),
+          );
+        }
+      }
+      sheet(
+        "Corbeille",
+        nodes.length ? nodes : [make("p", "La corbeille est vide.")],
+      );
+    },
+    "Ouvrir",
+  );
+let zipAbort;
+async function zipRows(rows, name) {
+  if (!rows.length || zipAbort) return;
+  zipAbort = new AbortController();
+  el("zip-state").textContent =
+    "Préparation de votre archive ZIP… " + summary(rows);
+  el("zip-progress").value = 0;
+  el("zip-close").textContent = "Annuler";
+  el("zip").showModal();
+  try {
+    const { archive } = await import("/vendor/archive.js");
+    const blob = await archive(
+      rows,
+      name,
+      zipAbort.signal,
+      (n, total, bytes, max) => {
+        el("zip-state").textContent = n + " fichier(s) sur " + total;
+        el("zip-progress").value = max ? (100 * bytes) / max : 0;
+      },
+    );
+    const url = URL.createObjectURL(blob),
+      a = link("Télécharger", url);
+    a.download = fold(name).replace(/[^a-z0-9]+/g, "_") + "_SIIA.zip";
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    el("zip-state").textContent = "Votre archive est prête.";
+  } catch (err) {
+    el("zip-state").textContent = zipAbort.signal.aborted
+      ? "Préparation annulée."
+      : err.message;
+  } finally {
+    zipAbort = null;
+    el("zip-close").textContent = "Fermer";
+  }
+}
+el("zip-close").onclick = () =>
+  zipAbort ? zipAbort.abort() : el("zip").close();
+el("zip").oncancel = (e) => {
+  if (zipAbort) {
+    e.preventDefault();
+    zipAbort.abort();
   }
 };
-async function post(path,body,key){
-  const res=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},body:JSON.stringify(body)});
-  const result=await res.json();
-  if(!res.ok)throw Error(result.error||'Enregistrement impossible.');
-  return result;
+el("selzip").onclick = () =>
+  zipRows(
+    docs.filter((x) => selected.has(x.id)),
+    "Selection",
+  );
+el("modulezip").onclick = () =>
+  zipRows(
+    docs.filter((x) => x.module === active),
+    active,
+  );
+function eventList() {
+  el("events").replaceChildren();
+  const today = new Intl.DateTimeFormat("sv-SE", {
+    timeZone: "Africa/Casablanca",
+  }).format(new Date());
+  for (const x of events.sort((a, b) => a.date.localeCompare(b.date))) {
+    const li = make("li"),
+      bar = make("div");
+    bar.className = "tools";
+    bar.append(
+      button("Modifier", () => {
+        const date = make("input", "", {
+            type: "date",
+            value: x.date,
+            required: true,
+          }),
+          title = make("input", "", {
+            value: x.title,
+            required: true,
+            maxLength: 100,
+          });
+        ask(
+          "Modifier la date",
+          [field("Date", date), field("Événement", title)],
+          async (key) => {
+            const row = await api(
+              "dates",
+              { ...x, action: "edit", date: date.value, title: title.value },
+              key,
+            );
+            events = events.map((e) => (e.id === row.id ? row : e));
+            eventList();
+          },
+          "Enregistrer",
+        );
+      }),
+      button("Supprimer", () =>
+        ask(
+          "Supprimer cette date ?",
+          [make("p", x.title + " · " + day(x.date))],
+          async (key) => {
+            await api(
+              "dates",
+              { action: "delete", id: x.id, version: x.version },
+              key,
+            );
+            events = events.filter((e) => e.id !== x.id);
+            eventList();
+          },
+          "Supprimer",
+        ),
+      ),
+    );
+    li.append(
+      make(
+        "time",
+        day(x.date) + (x.date < today ? " · passée" : " · à venir"),
+        { dateTime: x.date },
+      ),
+      make("strong", x.title),
+      bar,
+    );
+    el("events").append(li);
+  }
 }
-el('publish').onsubmit=async e=>{
+el("agenda").onclick = async () => {
+  el("dates").showModal();
+  el("dates-status").textContent = "Chargement…";
+  try {
+    events = await api("dates");
+    eventList();
+    el("dates-status").textContent = events.length ? "" : "Aucune date.";
+  } catch (e) {
+    el("dates-status").textContent = e.message;
+  }
+};
+el("close-dates").onclick = () => el("dates").close();
+el("dates").onclose = () => (el("event-key").value = "");
+el("new-event").onsubmit = async (e) => {
   e.preventDefault();
-  const oversized=pending.find(item=>item.file.size>100*1024*1024);
-  if(oversized){el('msg').textContent=oversized.file.name+' dépasse 100 Mo.';return}
-  const mod=el('mod').value,key=el('secret').value;
-  const controls=[...el('publish').elements];controls.forEach(x=>x.disabled=true);
-  try{
-    for(const [i,item] of pending.entries()){
-      if(item.done)continue;
-      el('msg').textContent='Publication '+(i+1)+' / '+pending.length+' · '+item.file.name;
-      if(await item.file.slice(0,5).text()!=='%PDF-')throw Error(item.file.name+' ne contient pas un PDF valide.');
-      const {pathname,token}=await post('/api/upload-token',{module:mod,title:item.title,size:item.file.size,id:item.id},key);
-      const {put}=await import('/blob-client.js');
-      const blob=await put(pathname,item.file,{access:'public',token,contentType:'application/pdf',multipart:item.file.size>8*1024*1024,
-        onUploadProgress:({percentage})=>{el('msg').textContent=(i+1)+' / '+pending.length+' · '+item.file.name+' · '+Math.round(percentage)+' %'}
-      });
-      const row={module:mod,title:item.title,url:blob.url,kind:'Cours PDF'};
-      item.done=true;docs=[row,...docs.filter(x=>x.url!==row.url)];
-    }
-    active=mod;el('query').value='';el('info').textContent=pending.length+' PDF publié(s).';pending=[];el('queue').replaceChildren();
-    el('publish').reset();el('dialog').close();el('msg').textContent='';el('supports').scrollIntoView();
-  }catch(err){el('msg').textContent=pending.filter(x=>x.done).length+' / '+pending.length+' publié(s). '+(err.message||'Erreur de lecture.')+' Vous pouvez reprendre l’envoi.'}
-  finally{controls.forEach(x=>x.disabled=false);render()}
-};
-const initialEvents=[
-  {date:'2026-12-16',title:'Date limite de remise des TP de statistique'},
-  {date:'2026-12-23',title:'Examen de statistique'}
-];
-let events=[...initialEvents];
-function showEvents(){
-  const unique=new Map(events.map(x=>[x.date+'|'+x.title,x]));
-  el('events').replaceChildren();
-  for(const x of [...unique.values()].sort((a,b)=>a.date.localeCompare(b.date)||a.title.localeCompare(b.title))){
-    const row=make('li',''),time=make('time',new Intl.DateTimeFormat('fr-FR',{day:'numeric',month:'long',year:'numeric',timeZone:'UTC'}).format(new Date(x.date+'T12:00:00Z')));
-    time.dateTime=x.date;row.append(time,make('strong',x.title));el('events').append(row);
+  const btn = e.submitter;
+  btn.disabled = true;
+  const key = el("event-key").value;
+  el("event-key").value = "";
+  el("event-status").textContent = "Enregistrement…";
+  try {
+    events.push(
+      await api(
+        "dates",
+        { date: el("day").value, title: el("event-title").value },
+        key,
+      ),
+    );
+    eventList();
+    el("new-event").reset();
+    el("event-status").textContent = "Date enregistrée.";
+  } catch (err) {
+    el("event-status").textContent = err.message;
+  } finally {
+    btn.disabled = false;
   }
+};
+new ResizeObserver(() => paint(el("wave"), true)).observe(el("wave"));
+el("info").textContent = "Chargement des documents…";
+try {
+  await refresh();
+  el("info").textContent = "";
+  const id = new URL(location).searchParams.get("document");
+  if (id) {
+    const row = docs.find((x) => x.id === id);
+    if (row) preview(row);
+    else el("info").textContent = "Ce document est indisponible.";
+  }
+} catch (err) {
+  render();
+  el("info").replaceChildren(
+    make("span", err.message + " "),
+    button("Réessayer", () => location.reload()),
+  );
 }
-el('agenda').onclick=async()=>{
-  showEvents();el('dates').showModal();
-  try{const res=await fetch('/api/dates');if(!res.ok)throw Error();events=[...initialEvents,...await res.json()];showEvents();el('dates-status').textContent=''}
-  catch{el('dates-status').textContent='Chargement des dates ajoutées impossible.'}
-};
-el('close-dates').onclick=()=>el('dates').close();
-el('new-event').onsubmit=async e=>{
-  e.preventDefault();const submit=el('new-event').querySelector('button');submit.disabled=true;
-  try{const row=await post('/api/dates',{date:el('day').value,title:el('event-title').value},el('event-key').value);events.push(row);showEvents();el('new-event').reset();el('event-status').textContent='Date enregistrée.'}
-  catch(err){el('event-status').textContent=err.message}finally{submit.disabled=false}
-};
-
-try{const r=await fetch('/api/supports');if(!r.ok)throw Error();docs=[...await r.json(),...docs];render()}catch{el('info').textContent='Les cours déposés sont temporairement indisponibles.'}

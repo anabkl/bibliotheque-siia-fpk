@@ -1,1 +1,18 @@
-{"name":"bibliotheque-siia-fpk","private":true,"type":"module","dependencies":{"@vercel/blob":"2.9.0"},"devDependencies":{"esbuild":"0.27.4"},"scripts":{"build:client":"esbuild src/blob-client.js --bundle --minify --format=esm --platform=browser --outfile=public/blob-client.js"}}
+{
+  "name": "bibliotheque-siia-fpk",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@vercel/blob": "2.9.0",
+    "fflate": "0.8.2",
+    "pdfjs-dist": "4.10.38"
+  },
+  "devDependencies": {
+    "esbuild": "0.27.4"
+  },
+  "scripts": {
+    "build:client": "esbuild src/blob-client.js --bundle --minify --format=esm --platform=browser --outfile=public/blob-client.js",
+    "build": "node scripts/build.mjs",
+    "test": "node --test tests/*.test.js"
+  }
+}
